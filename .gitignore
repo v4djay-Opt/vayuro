@@ -1,0 +1,6 @@
+.env
+/public/assets/uploads/*
+!/public/assets/uploads/.gitkeep
+/storage/logs/*
+/backups/*
+/vendor/

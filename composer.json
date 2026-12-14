@@ -1,0 +1,19 @@
+{
+  "name": "vayuro/storefront",
+  "description": "VAYURO PHP/MySQL storefront, owner admin and influencer portal",
+  "type": "project",
+  "require": {
+    "php": ">=8.2",
+    "ext-pdo": "*",
+    "ext-curl": "*",
+    "ext-mbstring": "*"
+  },
+  "scripts": {
+    "migrate": "php scripts/migrate.php",
+    "seed": "php scripts/seed.php",
+    "create-admin": "php scripts/create_admin.php",
+    "jobs": "php scripts/jobs.php all",
+    "test": "php tests/run_tests.php",
+    "serve": "php -S localhost:8080 -t public public/index.php"
+  }
+}
