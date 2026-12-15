@@ -74,7 +74,6 @@ main:has(.hero)>:not(.hero){width:100%;max-width:var(--width);padding-inline:var
 .hero-copy{padding:44px 0 48px 2.2vw;position:relative;width:50%;pointer-events:none}
 .hero-copy a{pointer-events:auto}
 .eyebrow{text-transform:uppercase;font-size:clamp(11px,.85vw,15px);font-weight:650;letter-spacing:.19em;color:var(--accent);display:flex;align-items:center;gap:14px}
-.eyebrow:before{content:"";width:36px;height:1px;background:currentColor}
 .hero h1{font-size:clamp(66px,6.52vw,125px);line-height:.97;margin:1.4vw 0 1.55vw;color:#431d30;letter-spacing:-.059em;text-wrap:nowrap}
 .hero h1 em{color:#903957;font-weight:400}
 .hero p{font-size:clamp(16px,1.23vw,21px);max-width:24em;line-height:1.55;color:#533542;margin-bottom:2.15vw}
@@ -237,7 +236,6 @@ footer a:not(.logo),footer p{display:block;color:#e6d7dc;margin-top:9px}
   .hero{background:linear-gradient(115deg,#ffe5df,#f1c2c3);padding-bottom:min(83vw,440px)}
   .hero-copy{width:100%;padding:34px 0 0;text-align:center}
   .hero-copy .eyebrow{justify-content:center;gap:10px;font-size:10px}
-  .hero-copy .eyebrow:before,.hero-copy .eyebrow:after{content:"";height:1px;width:22px;background:currentColor}
   .hero h1{font-size:clamp(48px,12.5vw,68px);margin:16px 0 14px;line-height:.95}
   .hero p{margin:0 auto 20px;font-size:15px;line-height:1.45;max-width:23em}
   .hero .btn{min-height:46px;padding:12px 24px;font-size:14px;gap:18px}

@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS order_updates (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ order_id BIGINT UNSIGNED NOT NULL,
+ event_key VARCHAR(120) NOT NULL,
+ headline VARCHAR(180) NOT NULL,
+ message TEXT NOT NULL,
+ recipient VARCHAR(190) NOT NULL,
+ mail_state VARCHAR(16) NOT NULL,
+ attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+ next_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ attempted_at DATETIME NULL,
+ accepted_at DATETIME NULL,
+ result_note VARCHAR(180) NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_order_update (order_id,event_key),
+ INDEX idx_mail_state (mail_state,next_at,id),
+ FOREIGN KEY (order_id) REFERENCES orders(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

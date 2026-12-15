@@ -18,6 +18,17 @@ function selected(bool $v): string { return $v?' selected':''; }
 function checked(bool $v): string { return $v?' checked':''; }
 
 try {
+    header('Cache-Control: private, no-store');
+    if(str_starts_with($path,'/admin')){
+        require_once dirname(__DIR__).'/app/shop_admin.php';
+        if($path==='/admin/settings/payments'){
+            require_once dirname(__DIR__).'/app/payment_admin.php';
+            payment_admin_route($method);
+        }
+        desk_routes($path,$method);
+    }
+    help_routes($path,$method);
+    basket_routes($path,$method);
     if($path==='/' && $method==='GET'){
         page('Home',browse(CatalogService::products(),'Shop all',true));exit;
     }
@@ -29,7 +40,7 @@ try {
 
     if(preg_match('#^/collection/([a-z0-9-]+)$#',$path,$m) && $method==='GET'){
         $products=CatalogService::products($m[1]);
-        $title=$m[1]==='tumblers'?'Tumbler collection':'Kitchen essentials';
+        $title=catalog_categories()[$m[1]]??ucwords(str_replace('-',' ',$m[1]));
         if(!$products){page('Collection','<div class="empty"><h1>Collection unavailable</h1><p>This collection is currently empty.</p><a class="btn" href="/shop">Back to shop</a></div>');exit;}
         page($title,browse($products,$title));exit;
     }
@@ -42,35 +53,37 @@ try {
         $first=$first?:($p['variants'][0]??null);
         if(!$first){http_response_code(404);page('Unavailable','<p class="empty">This product is unavailable.</p>');exit;}
         $body=product_detail($p,$first);
+        $_SESSION['recent']=array_slice(array_unique(array_merge([$p['slug']],$_SESSION['recent']??[])),0,6);
         page($p['title'].' – '.$first['option_value'],$body,'public',$p+['cover'=>$first]);exit;
     }
 
-    if($path==='/cart/add' && $method==='POST'){
-        post_only();CartService::add(int_post('variant_id'),int_post('quantity',1));flash('success','Item added to cart');redirect('/cart');
-    }
-
-    if($path==='/cart' && $method==='GET'){
-        page('Cart',cart_view(CartService::detailed()));exit;
-    }
-
-    if($path==='/cart/update' && $method==='POST'){
-        post_only();CartService::set(int_post('variant_id'),int_post('quantity'));flash('success','Cart updated');redirect('/cart');
-    }
-
     if($path==='/checkout' && $method==='GET'){
-        $items=CartService::detailed();if(!$items){flash('warning','Your cart is empty');redirect('/cart');}
-        if(empty($_SESSION['checkout_key']))$_SESSION['checkout_key']=bin2hex(random_bytes(16));
-        $coupon=trim((string)($_GET['coupon']??''));$quote=CheckoutService::quote($items,$coupon);
-        $body='<h1>Guest checkout</h1><div class="split"><section class="card"><h2>Delivery details</h2><form method="post" action="/checkout" data-once>'.csrf_field().'<input type="hidden" name="checkout_key" value="'.e($_SESSION['checkout_key']).'"><input type="hidden" name="coupon" value="'.e($coupon).'"><div class="grid twocol"><div><label for="checkout-name">Name</label><input id="checkout-name" name="name" required autocomplete="name"></div><div><label for="checkout-phone">Phone</label><input id="checkout-phone" name="phone" required autocomplete="tel"></div></div><label for="checkout-email">Email</label><input id="checkout-email" type="email" name="email" required autocomplete="email"><label for="checkout-address1">Address line 1</label><input id="checkout-address1" name="address_line1" required autocomplete="address-line1"><label for="checkout-address2">Address line 2</label><input id="checkout-address2" name="address_line2" autocomplete="address-line2"><div class="grid twocol"><div><label for="checkout-city">City</label><input id="checkout-city" name="city" required autocomplete="address-level2"></div><div><label for="checkout-state">State</label><input id="checkout-state" name="state" required autocomplete="address-level1"></div></div><label for="checkout-pincode">Pincode</label><input id="checkout-pincode" name="pincode" inputmode="numeric" pattern="[1-9][0-9]{5}" required><label for="checkout-payment-method">Payment method</label><select id="checkout-payment-method" name="payment_method"><option value="prepaid">Razorpay prepaid</option>'.(setting('cod_enabled','false')==='true'?'<option value="cod">Cash on delivery</option>':'').'</select><p><button>Review and pay</button></p></form></section><aside class="card"><h2>Order total</h2><form method="get" action="/checkout" class="actions"><label for="coupon">Influencer code</label><input id="coupon" name="coupon" value="'.e($coupon).'" placeholder="Optional"><button class="secondary">Apply</button></form>';
-        if($quote['attribution']['error'])$body.='<div class="error">'.e($quote['attribution']['error']).'</div>';
-        if($quote['attribution']['type']==='coupon')$body.='<div class="success">Code '.e($quote['attribution']['coupon_code']).' applied.</div>';
-        elseif($quote['attribution']['type']==='link')$body.='<div class="notice">Referral campaign “'.e($quote['attribution']['campaign']).'” is attached to this visit.</div>';
-        $body.=quote_html($quote).'<p class="small muted">Totals are calculated by the server. The final amount is submitted to Razorpay only after stock is reserved.</p></aside></div>';
-        page('Checkout',$body);exit;
+        $items=CartService::detailed();
+        if(!$items)redirect('/cart');
+        if(isset($_GET['coupon']))$_SESSION['promo']=substr(get_text('coupon'),0,80);
+        page('Checkout',checkout_view($items));exit;
     }
-
     if($path==='/checkout' && $method==='POST'){
-        post_only();enforce_rate_limit('checkout','guest',20,900);$order=CheckoutService::createOrder(CartService::detailed(),$_POST,(string)($_POST['checkout_key']??''),$_POST['coupon']??null,(string)($_POST['payment_method']??'prepaid'));
+        post_only();
+        enforce_rate_limit('checkout','guest',20,900);
+        if(empty($_SESSION['checkout_key']) || !hash_equals($_SESSION['checkout_key'],str_post('checkout_key'))){
+            flash('error','Please review your current bag before placing an order.');
+            redirect('/cart');
+        }
+        $_SESSION['checkout_draft']=array_intersect_key($_POST,array_flip(['name','phone','email','address_line1','address_line2','city','state','pincode','payment_method']));
+        try {
+            $payment=str_post('payment_method');
+            if(!in_array($payment,['cod','prepaid'],true) || ($payment==='cod' && !PaymentSettings::cod()) || ($payment==='prepaid' && !PaymentSettings::online()))throw new InvalidArgumentException('Choose an available payment method.');
+            [$ok,$msg]=pin_result(str_post('pincode'));
+            if($ok===false)throw new InvalidArgumentException($msg);
+            $items=CartService::detailed();
+            if(!$items)redirect('/cart');
+            if(isset($_POST['reviewed']) && !hash_equals(bag_stamp(vquote($items)),str_post('reviewed')))
+                throw new InvalidArgumentException('Your bag or discount changed. Review your updated total and try again.');
+            $order=CheckoutService::createOrder($items,$_POST,$_SESSION['checkout_key'],$_SESSION['promo']??null,$payment);
+        }catch(InvalidArgumentException $e){
+            flash('error',$e->getMessage());redirect('/checkout');
+        }
         CartService::clear();$_SESSION['pending_order_id']=(int)$order['id'];unset($_SESSION['checkout_key']);
         if($order['payment_method']==='cod') redirect('/track/'.urlencode($order['tracking_token']));
         redirect('/pay/'.(int)$order['id']);
@@ -85,7 +98,7 @@ try {
             $pid='pay_fixture_'.$attempt['id'].'_'.bin2hex(random_bytes(5));$sig=PaymentService::browserSignature($attempt['provider_order_id'],$pid);
             $body.='<div class="warning"><b>Local payment fixture.</b> This button only works when APP_ENV=local and RAZORPAY_MODE=fixture. It never marks a live order paid from a demo response.</div><form method="post" action="/payments/razorpay/verify">'.csrf_field().'<input type="hidden" name="order_id" value="'.(int)$order['id'].'"><input type="hidden" name="razorpay_order_id" value="'.e($attempt['provider_order_id']).'"><input type="hidden" name="razorpay_payment_id" value="'.e($pid).'"><input type="hidden" name="razorpay_signature" value="'.e($sig).'"><button>Simulate captured test payment</button></form>';
         }else{
-            $key=(string)env('RAZORPAY_KEY_ID','');$body.='<script src="https://checkout.razorpay.com/v1/checkout.js"></script><form id="rzp-form" method="post" action="/payments/razorpay/verify">'.csrf_field().'<input type="hidden" name="order_id" value="'.(int)$order['id'].'"><input type="hidden" name="razorpay_order_id"><input type="hidden" name="razorpay_payment_id"><input type="hidden" name="razorpay_signature"></form><button id="rzp-button">Pay securely with Razorpay</button><script>document.getElementById("rzp-button").onclick=function(e){e.preventDefault();var o={key:"'.e($key).'",amount:"'.(int)$order['total_paise'].'",currency:"INR",name:"VAYURO",description:"Order '.e($order['public_ref']).'",order_id:"'.e($attempt['provider_order_id']).'",handler:function(r){var f=document.getElementById("rzp-form");f.razorpay_order_id.value=r.razorpay_order_id;f.razorpay_payment_id.value=r.razorpay_payment_id;f.razorpay_signature.value=r.razorpay_signature;f.submit()},prefill:{name:"'.e($order['customer_name']).'",email:"'.e($order['email']).'",contact:"'.e($order['phone']).'"},theme:{color:"#54273b"}};new Razorpay(o).open()}</script>';
+            $key=PaymentSettings::profile(PaymentService::attemptMode($attempt))['id'];$body.='<script src="https://checkout.razorpay.com/v1/checkout.js"></script><form id="rzp-form" method="post" action="/payments/razorpay/verify">'.csrf_field().'<input type="hidden" name="order_id" value="'.(int)$order['id'].'"><input type="hidden" name="razorpay_order_id"><input type="hidden" name="razorpay_payment_id"><input type="hidden" name="razorpay_signature"></form><button id="rzp-button">Pay securely with Razorpay</button><script>document.getElementById("rzp-button").onclick=function(e){e.preventDefault();var o={key:"'.e($key).'",amount:"'.(int)$order['total_paise'].'",currency:"INR",name:"VAYURO",description:"Order '.e($order['public_ref']).'",order_id:"'.e($attempt['provider_order_id']).'",handler:function(r){var f=document.getElementById("rzp-form");f.razorpay_order_id.value=r.razorpay_order_id;f.razorpay_payment_id.value=r.razorpay_payment_id;f.razorpay_signature.value=r.razorpay_signature;f.submit()},prefill:{name:"'.e($order['customer_name']).'",email:"'.e($order['email']).'",contact:"'.e($order['phone']).'"},theme:{color:"#54273b"}};new Razorpay(o).open()}</script>';
         }
         $body.='</div><p class="small muted">If you close the browser after paying, capture can still be confirmed by webhook or reconciliation.</p></section>';page('Payment',$body);exit;
     }
@@ -104,12 +117,12 @@ try {
     }
 
     if($path==='/track' && $method==='GET'){
-        page('Track order','<section class="section"><h1>Track your order</h1><div class="card"><p>Use the private tracking link from checkout, or verify with the order reference, email and phone number used at checkout.</p><form method="post" action="/track/lookup">'.csrf_field().'<label>Order reference</label><input name="public_ref" required><label>Email</label><input type="email" name="email" required><label>Phone</label><input name="phone" required><p><button>Find order</button></p></form></div></section>');exit;
+        page('Track order',store_help_page(true));exit;
     }
 
     if($path==='/track/lookup' && $method==='POST'){
         post_only();$ref=strtoupper(str_post('public_ref'));enforce_rate_limit('track_lookup',$ref,10,900);$order=CheckoutService::orderByPublic($ref);
-        if(!$order || strtolower($order['email'])!==strtolower(str_post('email')) || preg_replace('/\D/','',$order['phone'])!==preg_replace('/\D/','',str_post('phone'))){http_response_code(403);page('Track order','<div class="error">We could not verify those order details.</div>');exit;}
+        if(!$order || strtolower($order['email'])!==strtolower(str_post('email')) || preg_replace('/\D/','',$order['phone'])!==preg_replace('/\D/','',str_post('phone'))){http_response_code(403);page('Track order','<div class="error">We could not verify those order details. <a class="under" href="/track">Try again</a></div>');exit;}
         page('Order '.$order['public_ref'],tracking_html($order));exit;
     }
 
@@ -124,24 +137,6 @@ try {
     if(preg_match('#^/r/([A-Za-z0-9_-]{20,48})$#',$path,$m) && $method==='GET'){
         $link=AffiliateService::track($m[1]);if(!$link){page('Unavailable link','<div class="empty"><h1>Link unavailable</h1><p>This campaign is inactive or the product is offline.</p><a class="btn" href="/shop">Browse shop</a></div>');exit;}
         $target='/p/'.$link['product_slug'];if($link['variant_id'])$target.='?variant='.(int)$link['variant_id'];redirect($target);
-    }
-
-    if($path==='/contact' && $method==='GET'){
-        page('Contact','<section class="section"><h1>Contact VAYURO</h1><div class="card"><p>Owner support details are pending launch approval. Use this staging page to validate the support workflow.</p><p><b>Email:</b> support@vayuro.example<br><b>Hours:</b> To be supplied by owner</p><form method="post" action="/contact">'.csrf_field().'<label>Name</label><input required><label>Email</label><input type="email" required><label>Message</label><textarea required></textarea><p><button>Send</button></p></form><p class="muted small">Message delivery is disabled in staging until SMTP/messaging is approved.</p></div></section>');exit;
-    }
-    if($path==='/contact' && $method==='POST'){post_only();flash('success','Message captured for staging review. External delivery is disabled.');redirect('/contact');}
-
-    if(preg_match('#^/policies/(shipping|returns|privacy)$#',$path,$m) && $method==='GET'){
-        $kind=$m[1];$copy=[
-          'shipping'=>['Shipping policy','Delivery geography, courier workflow, pincode serviceability and shipping charges are owner-configured. Staging does not promise delivery dates or service locations until the owner approves them.'],
-          'returns'=>['Returns and refunds policy','The demo return-window setting is configurable. Physical receipt, inspection, restock, refund settlement and creator reversal are separate states. Final owner-approved terms are required before launch.'],
-          'privacy'=>['Privacy policy','Checkout details are used to process orders. Creator reports use anonymized order references and do not expose customer contact, address or payment identifiers. Final seller identity and retention terms require owner approval.'],
-        ][$kind];
-        page($copy[0],'<section class="section"><div class="card"><h1>'.e($copy[0]).'</h1><p>'.e($copy[1]).'</p><p><a href="/policies">All staging policies</a></p></div></section>');exit;
-    }
-
-    if($path==='/policies' && $method==='GET'){
-        page('Policies','<section class="section"><h1>Store policies</h1><div class="card"><h2>Shipping</h2><p>Delivery geography, courier and charges are configurable and must be approved by the owner before launch.</p><h2>Returns and refunds</h2><p>Return eligibility and the return window are configured in staging. Refund settlement is reconciled against the payment provider record.</p><h2>Privacy</h2><p>Checkout details are used to process orders. Creator reports use anonymized order references and do not expose customer contact, address or payment identifiers.</p><h2>Inventory</h2><p>This staging build assumes dedicated website-managed stock. It does not connect to or promise shared Amazon inventory.</p></div></section>');exit;
     }
 
     if(preg_match('#^/login/(admin|creator)$#',$path,$m) && $method==='GET'){
@@ -159,47 +154,10 @@ try {
         post_only();enforce_rate_limit('invite_accept',substr($m[1],0,12),10,900);if(AuthService::acceptInvite($m[1],str_post('password'))){flash('success','Account activated. Please sign in.');redirect('/login/creator');}flash('error','This invitation is invalid, expired or already used.');redirect('/login/creator');
     }
 
-    if($path==='/admin' && $method==='GET'){
-        AuthService::requireAdmin();
-        $stats=['Awaiting shipment'=>db()->query('SELECT COUNT(*) FROM orders WHERE fulfilment_status="confirmed"')->fetchColumn(),'Payment exceptions'=>db()->query('SELECT COUNT(*) FROM orders WHERE payment_status="exception" OR status LIKE "%exception%"')->fetchColumn(),'Low stock'=>db()->query('SELECT COUNT(*) FROM variants WHERE active=1 AND stock_on_hand<=3')->fetchColumn(),'Payable commissions'=>db()->query('SELECT COUNT(*) FROM commission_entries WHERE status="payable"')->fetchColumn(),'Open returns'=>db()->query('SELECT COUNT(*) FROM return_lines WHERE state="requested"')->fetchColumn()];
-        $body='<h1>Owner dashboard</h1><div class="statgrid">';foreach($stats as $k=>$v)$body.='<div class="stat"><span class="muted">'.e($k).'</span><b>'.(int)$v.'</b></div>';
-        $body.='</div><div class="warning">Demo settings are active. '.e(setting('inventory_assumption','')).'</div><h2>Recent orders</h2>'.admin_orders_table(db()->query('SELECT * FROM orders ORDER BY id DESC LIMIT 10')->fetchAll());page('Admin',$body,'admin');exit;
-    }
-
     if($path==='/admin/settings'){
         $admin=AuthService::requireAdmin();
-        if($method==='POST'){post_only();foreach(['attribution_window_days','reservation_minutes','prepaid_expiry_minutes','return_window_days','shipping_flat_paise','free_shipping_threshold_paise','cod_enabled'] as $k)set_setting($k,str_post($k,setting($k,'')));audit($admin['id'],'settings_updated','settings','commercial',$_POST);flash('success','Settings saved');redirect('/admin/settings');}
-        $keys=['attribution_window_days'=>'Attribution window days','reservation_minutes'=>'Stock reservation minutes','prepaid_expiry_minutes'=>'Expire unpaid prepaid checkout after minutes','return_window_days'=>'Return window days','shipping_flat_paise'=>'Flat shipping (paise)','free_shipping_threshold_paise'=>'Free shipping threshold (paise)','cod_enabled'=>'COD enabled (true/false)'];$body='<h1>Commercial settings</h1><form method="post" class="card">'.csrf_field();foreach($keys as $k=>$label)$body.='<label>'.e($label).'</label><input name="'.e($k).'" value="'.e(setting($k,'')).'">';$body.='<p><button>Save settings</button></p></form>';page('Settings',$body,'admin');exit;
-    }
-
-    if($path==='/admin/products'){
-        $admin=AuthService::requireAdmin();
-        if($method==='POST'){
-            post_only();$action=str_post('action');
-            if($action==='save_product')AdminService::saveProduct($_POST,(int)$admin['id']);
-            elseif($action==='save_variant')AdminService::saveVariant($_POST,(int)$admin['id']);
-            elseif($action==='stock')InventoryService::adjust(int_post('variant_id'),int_post('delta'),str_post('reason'),(int)$admin['id']);
-            elseif($action==='media')admin_attach_media((int)$admin['id']);
-            flash('success','Catalogue updated');redirect('/admin/products');
-        }
-        $body='<h1>Catalogue</h1><details class="card"><summary><b>Add product</b></summary><form method="post">'.csrf_field().'<input type="hidden" name="action" value="save_product"><div class="grid twocol"><div><label>Slug</label><input name="slug" required></div><div><label>Family</label><select name="family"><option value="tumblers">tumblers</option><option value="kitchen-essentials">kitchen-essentials</option></select></div></div><label>Title</label><input name="title" required><label>Subtitle</label><input name="subtitle"><label>Description</label><textarea name="description"></textarea><label><input type="checkbox" name="active" checked> Published</label><label><input type="checkbox" name="coupon_eligible" checked> Coupon eligible</label><label><input type="checkbox" name="commission_eligible" checked> Commission eligible</label><p><button>Add product</button></p></form></details>';
-        foreach(CatalogService::adminProducts() as $p){
-            $body.='<section class="card"><h2>'.e($p['title']).'</h2><form method="post" class="grid twocol">'.csrf_field().'<input type="hidden" name="action" value="save_product"><input type="hidden" name="id" value="'.(int)$p['id'].'"><div><label>Slug</label><input name="slug" value="'.e($p['slug']).'"><label>Family</label><input name="family" value="'.e($p['family']).'"><label>Title</label><input name="title" value="'.e($p['title']).'"><label>Subtitle</label><input name="subtitle" value="'.e($p['subtitle'] ?? '').'"></div><div><label>Description</label><textarea name="description">'.e($p['description'] ?? '').'</textarea><label>Specifications (one per line, label | value)</label><textarea name="specifications">'.e($p['specifications']??'').'</textarea><label>In the box</label><input name="box_contents" maxlength="255" value="'.e($p['box_contents']??'').'"><label>Featured order</label><input name="featured_order" type="number" value="'.(int)($p['featured_order']??100).'"><label><input type="checkbox" name="active"'.checked((int)$p['active']===1).'> Published</label><label><input type="checkbox" name="coupon_eligible"'.checked((int)($p['coupon_eligible']??1)===1).'> Coupon eligible</label><label><input type="checkbox" name="commission_eligible"'.checked((int)($p['commission_eligible']??1)===1).'> Commission eligible</label><p><button>Save product</button></p></div></form><div class="tablewrap"><table><tr><th>SKU</th><th>Option</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr>';
-            foreach(CatalogService::variants((int)$p['id'],true) as $v){
-                $body.='<tr><form method="post">'.csrf_field().'<input type="hidden" name="action" value="save_variant"><input type="hidden" name="id" value="'.(int)$v['id'].'"><input type="hidden" name="product_id" value="'.(int)$p['id'].'"><td><input name="sku" value="'.e($v['sku']).'"><input type="hidden" name="image_path" value="'.e($v['image_path'] ?? '').'"></td><td><input name="option_name" value="'.e($v['option_name']).'"><input name="option_value" value="'.e($v['option_value']).'"></td><td><input name="price" value="'.number_format(((int)$v['price_paise'])/100,2,'.','').'"><input name="mrp" value="'.e($v['mrp_paise']?number_format(((int)$v['mrp_paise'])/100,2,'.',''):'').'"></td><td><input type="number" name="stock_on_hand" min="0" value="'.(int)$v['stock_on_hand'].'"></td><td><label><input type="checkbox" name="active"'.checked((int)$v['active']===1).'> Active</label></td><td><button>Save</button></td></form></tr><tr><td colspan="6"><form method="post" class="actions">'.csrf_field().'<input type="hidden" name="action" value="stock"><input type="hidden" name="variant_id" value="'.(int)$v['id'].'"><input class="qty" type="number" name="delta" placeholder="+/-"><input name="reason" placeholder="Adjustment reason"><button class="secondary">Adjust stock</button></form></td></tr>';
-            }
-            $body.='</table></div><details><summary>Add variant</summary><form method="post" class="grid twocol">'.csrf_field().'<input type="hidden" name="action" value="save_variant"><input type="hidden" name="product_id" value="'.(int)$p['id'].'"><div><label>SKU</label><input name="sku" required><label>Option name</label><input name="option_name" value="Colour"></div><div><label>Option value</label><input name="option_value" required><label>Price ₹</label><input name="price" required><label>Stock</label><input type="number" name="stock_on_hand" min="0" value="0"><label>Image path</label><input name="image_path"><label><input type="checkbox" name="active" checked> Active</label></div><p><button>Add variant</button></p></form></details><details><summary>Attach media</summary><form method="post" enctype="multipart/form-data">'.csrf_field().'<input type="hidden" name="action" value="media"><input type="hidden" name="product_id" value="'.(int)$p['id'].'"><label>Variant</label><select name="variant_id"><option value="">Product media</option>';foreach(CatalogService::variants((int)$p['id'],true) as $v)$body.='<option value="'.(int)$v['id'].'">'.e($v['sku']).'</option>';$body.='</select><label>Image file (JPG/PNG/WebP/SVG, max 2 MB)</label><input type="file" name="image" accept="image/*" required><label>Alt text</label><input name="alt" required><label><input type="checkbox" name="is_demo"> Staging/demo asset</label><p><button>Attach</button></p></form></details>';
-            $photos=CatalogService::media((int)$p['id']);
-            if($photos){
-                $body.='<details><summary>Product photos ('.count($photos).')</summary><div class="admin-photos">';
-                foreach($photos as $photo){
-                    $body.='<a href="/'.e($photo['path']).'"><img loading="lazy" src="/'.e($photo['path']).'" alt="'.e($photo['alt']).'" title="'.e($photo['alt']).'"></a>';
-                }
-                $body.='</div></details>';
-            }
-            $body.='</section>';
-        }
-        page('Catalogue',$body,'admin');exit;
+        if($method==='POST'){post_only();foreach(['attribution_window_days','reservation_minutes','prepaid_expiry_minutes','return_window_days','shipping_flat_paise','free_shipping_threshold_paise'] as $k)set_setting($k,str_post($k,setting($k,'')));audit($admin['id'],'settings_updated','settings','commercial',[]);flash('success','Settings saved');redirect('/admin/settings');}
+        $keys=['attribution_window_days'=>'Attribution window days','reservation_minutes'=>'Stock reservation minutes','prepaid_expiry_minutes'=>'Expire unpaid prepaid checkout after minutes','return_window_days'=>'Return window days','shipping_flat_paise'=>'Flat shipping (paise)','free_shipping_threshold_paise'=>'Free shipping threshold (paise)'];$body='<div class="desk-title"><h1>Settings</h1><a class="btn" href="/admin/settings/payments">Payments →</a></div><section class="card"><h2>Payment methods</h2><p>Manage Razorpay credentials, webhooks and cash on delivery.</p><a href="/admin/settings/payments">Manage payments →</a></section><h2 style="margin-top:22px">Commercial settings</h2><form method="post" class="card">'.csrf_field();foreach($keys as $k=>$label)$body.='<label>'.e($label).'</label><input name="'.e($k).'" value="'.e(setting($k,'')).'">';$body.='<p><button>Save settings</button></p></form>';page('Settings',$body,'admin');exit;
     }
 
     if($path==='/admin/orders' && $method==='GET'){
@@ -208,9 +166,12 @@ try {
     }
 
     if(preg_match('#^/admin/orders/(\d+)$#',$path,$m)){
+        require_once dirname(__DIR__).'/app/order_admin.php';
         $admin=AuthService::requireAdmin();$order=CheckoutService::order((int)$m[1]);if(!$order) throw new RuntimeException('Order not found');
         if($method==='POST'){
             post_only();$action=str_post('action');
+            try{
+            order_guard($order,$action);
             if($action==='ship')OrderService::ship((int)$order['id'],str_post('courier'),str_post('tracking_ref'),(int)$admin['id']);
             elseif($action==='deliver')OrderService::deliver((int)$order['id'],(int)$admin['id']);
             elseif($action==='collect_cod')OrderService::collectCod((int)$order['id'],(int)$admin['id']);
@@ -218,15 +179,23 @@ try {
             elseif($action==='rto')OrderService::rto((int)$order['id'],(int)$admin['id'],str_post('reason'));
             elseif($action==='return'){if(str_post('return_mode','received')==='requested')CommissionService::requestReturn(int_post('order_line_id'),int_post('quantity'),(int)$admin['id'],str_post('reason'));else CommissionService::recordReturn(int_post('order_line_id'),int_post('quantity'),(int)$admin['id'],str_post('reason'),isset($_POST['restock']));}
             elseif($action==='resolve_return')CommissionService::resolveReturnRequest(int_post('return_id'),(int)$admin['id'],str_post('decision')==='accept',isset($_POST['restock']));
-            elseif($action==='refund')OrderService::recordRefund((int)$order['id'],(int)round(((float)str_post('amount'))*100),str_post('provider_refund_id'),str_post('status','manual_recorded'),str_post('reason'),(int)$admin['id']);
+            elseif($action==='refund')OrderService::recordRefund((int)$order['id'],(int)round(((float)str_post('amount'))*100),str_post('provider_refund_id'),'manual_recorded',str_post('reason'),(int)$admin['id']);
             elseif($action==='resolve'){if($order['status']==='paid_stock_exception')PaymentService::resolvePaidStock((int)$order['id'],(int)$admin['id'],str_post('note'));else OrderService::resolveException((int)$order['id'],(int)$admin['id'],str_post('note'));}
-            flash('success','Order updated');redirect('/admin/orders/'.(int)$order['id']);
+            flash('success','Order updated. Check customer updates for the email status.');
+            }catch(InvalidArgumentException $e){
+                if(db()->inTransaction())db()->rollBack();
+                flash('error',$e->getMessage());
+            }catch(Throwable $e){
+                if(db()->inTransaction())db()->rollBack();
+                error_log('Vayuro order update failed for order '.(int)$order['id'].' ('.$e->getCode().')');
+                flash('error','Could not complete the change. Review the order, tracking details and any existing refund reference.');
+            }
+            redirect('/admin/orders/'.(int)$order['id']);
         }
         $creator='Direct';if($order['creator_id']){$st=db()->prepare('SELECT name,code_norm FROM creators WHERE id=?');$st->execute([(int)$order['creator_id']]);$c=$st->fetch();$creator=$c?e($c['name']).' ('.e($c['code_norm']).')':'Unknown';}
         $body='<h1>Order '.e($order['public_ref']).'</h1><p>Payment '.badge($order['payment_status']).' · Fulfilment '.badge($order['fulfilment_status']).' · Attribution '.e($order['attribution_type']).' · '.$creator.'</p>';if($order['exception_reason'])$body.='<div class="error">'.e($order['exception_reason']).'</div>';
-        $body.=order_lines_html($order,true).'<div class="grid twocol"><section class="card"><h2>Fulfilment</h2><form method="post">'.csrf_field().'<input type="hidden" name="action" value="ship"><label>Courier</label><input name="courier"><label>Tracking reference</label><input name="tracking_ref"><button>Mark shipped</button></form><form method="post" class="actions">'.csrf_field().'<input type="hidden" name="action" value="deliver"><button>Mark delivered</button></form><form method="post" class="actions">'.csrf_field().'<input type="hidden" name="action" value="collect_cod"><button class="secondary">Record COD collection</button></form><form method="post">'.csrf_field().'<input type="hidden" name="action" value="rto"><label>RTO reason</label><input name="reason"><button class="danger">Record RTO</button></form><form method="post">'.csrf_field().'<input type="hidden" name="action" value="cancel"><label>Cancellation reason</label><input name="reason"><button class="danger">Cancel order</button></form></section><section class="card"><h2>Returns & refunds</h2><form method="post">'.csrf_field().'<input type="hidden" name="action" value="return"><label>Order line</label><select name="order_line_id">';foreach($order['lines'] as $l)$body.='<option value="'.(int)$l['id'].'">'.e($l['sku']).' ('.(int)$l['quantity'].' shipped, '.(int)$l['quantity_returned'].' returned)</option>';$body.='</select><label>Quantity</label><input type="number" name="quantity" min="1" value="1"><label>Workflow</label><select name="return_mode"><option value="received">Accepted/received now</option><option value="requested">Open hold for review</option></select><label>Reason</label><input name="reason"><label><input type="checkbox" name="restock"> Restock after inspection</label><button>Record return</button></form><form method="post">'.csrf_field().'<input type="hidden" name="action" value="refund"><label>Refund amount ₹</label><input name="amount"><label>Provider refund ID</label><input name="provider_refund_id"><label>Status</label><input name="status" value="manual_recorded"><label>Reason</label><input name="reason"><button class="secondary">Record refund</button></form></section></div><section class="card"><h2>Payment attempts and exceptions</h2>'; $st=db()->prepare('SELECT * FROM payment_attempts WHERE order_id=? ORDER BY id DESC');$st->execute([(int)$order['id']]);$body.='<div class="tablewrap"><table><tr><th>Provider order</th><th>Payment</th><th>Status</th><th>Amount</th></tr>';foreach($st as $a)$body.='<tr><td>'.e($a['provider_order_id']).'</td><td>'.e($a['provider_payment_id']??'').'</td><td>'.badge($a['status']).'</td><td>'.money((int)$a['amount_paise']).'</td></tr>';$body.='</table></div><form method="post">'.csrf_field().'<input type="hidden" name="action" value="resolve"><label>Resolution note</label><input name="note"><button class="secondary">Mark resolved</button></form></section>';
         $rst=db()->prepare('SELECT r.*,ol.sku FROM return_lines r JOIN order_lines ol ON ol.id=r.order_line_id WHERE ol.order_id=? AND r.state="requested" ORDER BY r.id');$rst->execute([(int)$order['id']]);$openReturns=$rst->fetchAll();
-        if($openReturns){$body.='<section class="card"><h2>Open return holds</h2><div class="tablewrap"><table><tr><th>SKU</th><th>Qty</th><th>Reason</th><th>Resolve</th></tr>';foreach($openReturns as $rr){$body.='<tr><td>'.e($rr['sku']).'</td><td>'.(int)$rr['quantity'].'</td><td>'.e($rr['reason']??'').'</td><td><form method="post" class="actions">'.csrf_field().'<input type="hidden" name="action" value="resolve_return"><input type="hidden" name="return_id" value="'.(int)$rr['id'].'"><select name="decision"><option value="accept">Accept</option><option value="reject">Reject</option></select><label><input type="checkbox" name="restock"> Restock</label><button>Resolve</button></form></td></tr>';}$body.='</table></div><p class="small muted">Open holds block earnings release until accepted or rejected.</p></section>';}
+        $body.=order_lines_html($order,true).admin_mail_panel($order).admin_order_controls($order,$openReturns);
         page('Order '.$order['public_ref'],$body,'admin');exit;
     }
 
@@ -316,22 +285,3 @@ function admin_orders_table(array $orders): string
     return $h.'</table></div>';
 }
 
-function tracking_html(array $order): string
-{
-    $h='<section class="section"><h1>Order '.e($order['public_ref']).'</h1><p>Payment '.badge($order['payment_status']).' · Fulfilment '.badge($order['fulfilment_status']).'</p>';
-    if($order['exception_reason'])$h.='<div class="warning">Your order is being reviewed by the seller. No action is required unless contacted.</div>';
-    $h.=order_lines_html($order).'<div class="card"><h2>Status</h2><p>Placed: '.e(display_datetime($order['created_at'])).'<br>Paid: '.e(display_datetime($order['paid_at'])).'<br>Delivered: '.e(display_datetime($order['delivered_at'])).'</p></div></section>';
-    return $h;
-}
-
-function admin_attach_media(int $adminId): void
-{
-    $productId=int_post('product_id');$variantId=int_post('variant_id')?:null;$alt=str_post('alt');$demo=isset($_POST['is_demo']);
-    if(empty($_FILES['image'])||($_FILES['image']['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_OK) throw new InvalidArgumentException('Choose an image file');
-    if((int)$_FILES['image']['size']>2*1024*1024) throw new InvalidArgumentException('Image must be 2 MB or smaller');
-    $mime=(new finfo(FILEINFO_MIME_TYPE))->file($_FILES['image']['tmp_name']);$ext=match($mime){'image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp','image/svg+xml'=>'svg',default=>null};
-    if(!$ext) throw new InvalidArgumentException('Only JPG, PNG, WebP or SVG images are allowed');
-    $name='assets/uploads/'.bin2hex(random_bytes(12)).'.'.$ext;$dest=dirname(__DIR__).'/public/'.$name;
-    if(!move_uploaded_file($_FILES['image']['tmp_name'],$dest)) throw new RuntimeException('Could not store image');
-    AdminService::attachMedia($productId,$variantId,$name,$alt,$demo,$adminId);
-}

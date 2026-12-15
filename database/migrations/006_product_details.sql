@@ -1,3 +1,3 @@
 ALTER TABLE products
-  ADD COLUMN IF NOT EXISTS specifications TEXT NULL,
-  ADD COLUMN IF NOT EXISTS box_contents VARCHAR(255) NULL;
+  ADD COLUMN specifications TEXT NULL,
+  ADD COLUMN box_contents VARCHAR(255) NULL;

@@ -4,3 +4,4 @@
 /storage/logs/*
 /backups/*
 /vendor/
+/app/.vayuro-payment-key.php

@@ -29,8 +29,8 @@ final class AffiliateService
     }
     public static function coupon(string $code): ?array
     {
-        $code=strtoupper(preg_replace('/[^A-Z0-9_-]/','',trim($code)));
-        if($code==='') return null;
+        $code=strtoupper(trim($code));
+        if(!preg_match('/^[A-Z0-9_-]{1,80}$/D',$code)) return null;
         $st=db()->prepare('SELECT * FROM creators WHERE code_norm=? AND active=1'); $st->execute([$code]); $c=$st->fetch();
         return $c?:null;
     }

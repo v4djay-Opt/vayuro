@@ -47,7 +47,7 @@ try {
             if(!$pid){
                 $specs=[];
                 foreach($product['specs'] as $field=>$text) $specs[]=$field.' | '.$text;
-                $family=str_starts_with($slug,'tumblers-')?'tumblers':'kitchen-essentials';
+                $family=str_starts_with($slug,'tumblers-')?'tumblers':($slug==='cl-671-lamp-speaker'?'home-living':'kitchen-essentials');
                 $upsert->execute([$slug,$family,$product['title'],$product['subtitle'],$product['description'],implode("\n",$specs),$product['box']]);
                 $findId->execute([$slug]);
                 $pid=(int)$findId->fetchColumn();

@@ -69,7 +69,8 @@ final class CheckoutService
         }
         $quote=self::quote($serverCart,$couponCode);
         if($quote['attribution']['error']) throw new InvalidArgumentException($quote['attribution']['error']);
-        if($method==='cod' && env('COD_ENABLED','false')!=='true' && setting('cod_enabled','false')!=='true') throw new InvalidArgumentException('COD is not enabled');
+        if(!in_array($method,['prepaid','cod'],true) || ($method==='cod'?!PaymentSettings::cod():!PaymentSettings::online()))
+            throw new InvalidArgumentException('Choose an available payment method.');
         $minutes=max(1,(int)setting('reservation_minutes',(int)env('RESERVATION_MINUTES',15)));
         $tracking=bin2hex(random_bytes(32)); $public='VYR'.strtoupper(bin2hex(random_bytes(5)));
         $att=$quote['attribution']; $creatorId=$att['creator']?(int)$att['creator']['id']:null;
@@ -82,14 +83,17 @@ final class CheckoutService
             $rst=db()->prepare('SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE variant_id=? AND state="active" AND expires_at>UTC_TIMESTAMP()');
             $rst->execute([$vid]); $reserved=(int)$rst->fetchColumn();
             $need=0; foreach($quote['lines'] as $l) if((int)$l['variant']['id']===$vid) $need+=(int)$l['quantity'];
-            if(!$v || !(int)$v['active'] || !(int)$v['product_active']) throw new RuntimeException('A selected product is unavailable');
-            if((int)$v['stock_on_hand']-$reserved < $need) throw new RuntimeException('Only '.max(0,(int)$v['stock_on_hand']-$reserved).' unit(s) remain for '.$v['title'].' '.$v['sku'].'. Please reduce quantity.');
+            if(!$v || !(int)$v['active'] || !(int)$v['product_active']) throw new InvalidArgumentException('A selected product is unavailable');
+            if((int)$v['stock_on_hand']-$reserved < $need) throw new InvalidArgumentException('Only '.max(0,(int)$v['stock_on_hand']-$reserved).' unit(s) remain for '.$v['title'].' '.$v['sku'].'. Please reduce quantity.');
           }
           db()->prepare('INSERT INTO orders(public_ref,checkout_key,tracking_token_hash,customer_name,email,phone,address_line1,address_line2,city,state,pincode,payment_method,status,payment_status,fulfilment_status,subtotal_paise,discount_paise,shipping_paise,total_paise,currency,creator_id,attribution_type,attribution_campaign,link_id,coupon_code,rules_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             ->execute([$public,$checkoutKey,hash('sha256',$tracking),$customer['name'],$customer['email'],$customer['phone'],$customer['address_line1'],$customer['address_line2'],$customer['city'],$customer['state'],$customer['pincode'],$method,
               $method==='cod'?'confirmed':'awaiting_payment',$method==='cod'?'cod_pending':'awaiting_payment',$method==='cod'?'confirmed':'awaiting_confirmation',
               $quote['subtotal'],$quote['discount'],$quote['shipping'],$quote['total'],'INR',$creatorId,$att['type'],$att['campaign'],$att['link_id'],$att['coupon_code'],'demo-v1']);
           $orderId=(int)db()->lastInsertId();
+          if(!empty($_SESSION['shopper_id'])){
+              db()->prepare('INSERT INTO shopper_orders(order_id,shopper_id) VALUES(?,?)')->execute([$orderId,(int)$_SESSION['shopper_id']]);
+          }
           foreach($quote['lines'] as $l){
             $v=$l['variant'];
             db()->prepare('INSERT INTO order_lines(order_id,variant_id,sku,title,options_json,quantity,unit_price_paise,line_subtotal_paise,discount_allocated_paise,commission_base_paise,commission_rate_bps,commission_amount_paise) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -101,10 +105,14 @@ final class CheckoutService
                 ->execute([$creatorId,$lineId,(int)$l['commission_amount'],'pending','order_placed','order-line-'.$lineId.'-initial']);
             }
           }
+          if($method==='cod'){
+              InventoryService::consumeReservationsForOrder($orderId);
+              OrderUpdates::record($orderId,'confirmed','Order confirmed','Your cash on delivery order is confirmed. We will let you know when it ships.');
+          }
           db()->commit();
         }catch(Throwable $e){ if(db()->inTransaction())db()->rollBack(); if(str_contains($e->getMessage(),'Duplicate')) { $ex=self::orderByCheckoutKey($checkoutKey); if($ex)return $ex; } throw $e; }
         $order=self::orderByCheckoutKey($checkoutKey); $order['tracking_token']=$tracking; $_SESSION['order_tokens'][$order['public_ref']]=$tracking;
-        if($method==='cod') InventoryService::consumeReservationsForOrder((int)$order['id']);
+
         return $order;
     }
     public static function orderByCheckoutKey(string $key): ?array

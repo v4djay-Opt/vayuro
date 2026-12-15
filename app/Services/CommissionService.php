@@ -25,13 +25,17 @@ final class CommissionService
     {
         if($quantity<1) throw new InvalidArgumentException('Return quantity must be positive');
         db()->beginTransaction();
-        $st=db()->prepare('SELECT ol.*,o.id order_id FROM order_lines ol JOIN orders o ON o.id=ol.order_id WHERE ol.id=? FOR UPDATE');
+        $st=db()->prepare('SELECT ol.*,o.id order_id,o.fulfilment_status FROM order_lines ol JOIN orders o ON o.id=ol.order_id WHERE ol.id=? FOR UPDATE');
         $st->execute([$orderLineId]);$l=$st->fetch();
         if(!$l){db()->rollBack();throw new RuntimeException('Order line not found');}
+        if(!in_array($l['fulfilment_status'],['delivered','partially_returned'],true)){
+            db()->rollBack();throw new InvalidArgumentException('Only delivered items can be returned.');
+        }
         $q=db()->prepare('SELECT COALESCE(SUM(quantity),0) FROM return_lines WHERE order_line_id=? AND state="requested"');$q->execute([$orderLineId]);$open=(int)$q->fetchColumn();
         if((int)$l['quantity_returned']+$open+$quantity>(int)$l['quantity']){db()->rollBack();throw new InvalidArgumentException('Return quantity exceeds delivered quantity');}
         db()->prepare('INSERT INTO return_lines(order_line_id,quantity,state,reason,created_by) VALUES(?,?,"requested",?,?)')->execute([$orderLineId,$quantity,$reason,$adminId]);
         $id=(int)db()->lastInsertId();
+        OrderUpdates::record((int)$l['order_id'],'return-request-'.$id,'Return requested',$quantity.' × '.$l['title'].' is under review.');
         audit($adminId,'return_requested','order_line',(string)$orderLineId,['quantity'=>$quantity,'reason'=>$reason,'return_id'=>$id]);
         db()->commit();return $id;
     }
@@ -43,6 +47,9 @@ final class CommissionService
         $st=db()->prepare('SELECT ol.*,o.id order_id,o.creator_id,o.status order_status,o.fulfilment_status FROM order_lines ol JOIN orders o ON o.id=ol.order_id WHERE ol.id=? FOR UPDATE');
         $st->execute([$orderLineId]);$l=$st->fetch();
         if(!$l){db()->rollBack();throw new RuntimeException('Order line not found');}
+        if(!in_array($l['fulfilment_status'],['delivered','partially_returned'],true)){
+            db()->rollBack();throw new InvalidArgumentException('Only delivered items can be returned.');
+        }
         self::assertReturnQuantityAvailable($l,$quantity);
         db()->prepare('INSERT INTO return_lines(order_line_id,quantity,state,reason,created_by,resolved_at) VALUES(?,?,"received",?,?,UTC_TIMESTAMP())')->execute([$orderLineId,$quantity,$reason,$adminId]);
         $returnId=(int)db()->lastInsertId();
@@ -58,12 +65,17 @@ final class CommissionService
         if(!$r || $r['state']!=='requested'){db()->rollBack();throw new RuntimeException('Return request is not open');}
         if(!$accept){
             db()->prepare('UPDATE return_lines SET state="rejected",resolved_at=UTC_TIMESTAMP() WHERE id=?')->execute([$returnId]);
+            $item=store_query('SELECT order_id,title FROM order_lines WHERE id=?',[$r['order_line_id']])->fetch();
+            OrderUpdates::record((int)$item['order_id'],'return-decision-'.$returnId,'Return declined','Your return request for '.$item['title'].' was declined. Contact us if you need help.');
             audit($adminId,'return_rejected','return_line',(string)$returnId,[]);
             db()->commit();return;
         }
         $st=db()->prepare('SELECT ol.*,o.id order_id,o.creator_id,o.status order_status,o.fulfilment_status FROM order_lines ol JOIN orders o ON o.id=ol.order_id WHERE ol.id=? FOR UPDATE');
         $st->execute([(int)$r['order_line_id']]);$l=$st->fetch();
         if(!$l){db()->rollBack();throw new RuntimeException('Order line not found');}
+        if(!in_array($l['fulfilment_status'],['delivered','partially_returned'],true)){
+            db()->rollBack();throw new InvalidArgumentException('Only delivered items can be returned.');
+        }
         self::assertReturnQuantityAvailable($l,(int)$r['quantity'],$returnId);
         db()->prepare('UPDATE return_lines SET state="received",resolved_at=UTC_TIMESTAMP() WHERE id=?')->execute([$returnId]);
         self::applyAcceptedReturn($l,$returnId,(int)$r['quantity'],$restock);
@@ -98,6 +110,7 @@ final class CommissionService
         if($restock) InventoryService::restockLine($orderLineId,$quantity,'Approved returned quantity restocked');
         $st=db()->prepare('SELECT SUM(quantity) q,SUM(quantity_returned) r FROM order_lines WHERE order_id=?');$st->execute([(int)$l['order_id']]);$tot=$st->fetch();
         $fs=(int)$tot['r']>0 ? ((int)$tot['r']>=(int)$tot['q']?'returned':'partially_returned') : $l['fulfilment_status'];
+        OrderUpdates::record((int)$l['order_id'],'return-decision-'.$returnId,'Return received','We received '.$quantity.' × '.$l['title'].'. Refund updates are sent separately.');
         db()->prepare('UPDATE orders SET fulfilment_status=? WHERE id=?')->execute([$fs,(int)$l['order_id']]);
     }
 
@@ -120,7 +133,7 @@ final class CommissionService
         db()->beginTransaction();
         $st=db()->prepare('SELECT * FROM orders WHERE id=? FOR UPDATE');$st->execute([$orderId]);$o=$st->fetch();
         if(!$o){db()->rollBack();throw new RuntimeException('Order not found');}
-        if(in_array($o['fulfilment_status'],['shipped','delivered'],true)){db()->rollBack();throw new RuntimeException('Shipped or delivered orders require return/RTO processing');}
+        if(in_array($o['fulfilment_status'],['shipped','delivered','returned','partially_returned'],true)){db()->rollBack();throw new RuntimeException('Shipped or delivered orders require return/RTO processing');}
         if(in_array($o['status'],['cancelled','expired','rto'],true) || in_array($o['fulfilment_status'],['cancelled','rto'],true)){db()->rollBack();throw new RuntimeException('Order is already closed');}
         InventoryService::releaseOrderReservations($orderId);
         foreach(CheckoutService::lines($orderId) as $line){
@@ -132,6 +145,7 @@ final class CommissionService
         db()->prepare('UPDATE orders SET status="cancelled",fulfilment_status="cancelled",cancelled_at=UTC_TIMESTAMP(),exception_reason=? WHERE id=?')->execute([$reason,$orderId]);
         $st=db()->prepare('SELECT id FROM order_lines WHERE order_id=?');$st->execute([$orderId]);
         foreach($st->fetchAll(PDO::FETCH_COLUMN) as $lineId) self::voidLine((int)$lineId,'cancel-order-'.$orderId);
+        OrderUpdates::record($orderId,'cancelled','Order cancelled','Your order was cancelled. Any applicable refund will be recorded separately.');
         audit($adminId,'order_cancelled','order',(string)$orderId,['reason'=>$reason]);
         db()->commit();
     }
