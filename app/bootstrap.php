@@ -7,13 +7,13 @@ spl_autoload_register(function (string $class): void {
     }
 });
 
-$envFile = dirname(__DIR__) . '/.env';
-if (is_file($envFile)) {
+foreach ([dirname(__DIR__) . '/.env', __DIR__ . '/env.production'] as $envFile) {
+    if (!is_file($envFile)) continue;
     foreach (file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
         $line = trim($line);
         if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) continue;
         [$k, $v] = explode('=', $line, 2);
-        $kk=trim($k); if (!isset($_ENV[$kk]) && getenv($kk)===false) $_ENV[$kk] = trim($v);
+        $kk=trim($k); $gv=getenv($kk); if (!isset($_ENV[$kk]) && ($gv===false || $gv==='')) $_ENV[$kk] = trim($v);
     }
 }
 function env(string $key, mixed $default = null): mixed { return $_ENV[$key] ?? getenv($key) ?: $default; }
