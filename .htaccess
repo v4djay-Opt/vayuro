@@ -1,0 +1,11 @@
+Options -Indexes
+RewriteEngine On
+
+# Certificate-validation challenges resolve from the document root
+RewriteRule ^\.well-known/ - [L]
+
+# Never serve dotfiles (.env, .git, .htaccess, .user.ini, ...)
+RewriteRule (^|/)\. - [F,L]
+
+# The application's document root is public/
+RewriteRule ^(.*)$ public/$1 [L]
